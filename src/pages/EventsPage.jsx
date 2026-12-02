@@ -3,6 +3,9 @@ import { CalendarCheck, CalendarX, Check, Users, Clock } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useLocation } from '../context/LocationContext'
 import { Button, Toast, EmptyState } from '../components/ui'
+import { parseLocalDate } from '../lib/dateUtils'
+import { eventDay, venueDay } from '../../supabase/functions/_shared/appEventDate.mjs'
+import { Link } from 'react-router-dom'
 
 // -----------------------------------------------------------------------------
 //  EventsPage -- player-facing event feed with RSVP support.
@@ -14,7 +17,8 @@ import { Button, Toast, EmptyState } from '../components/ui'
 // -----------------------------------------------------------------------------
 
 export default function EventsPage({ session }) {
-  const { locationId } = useLocation()
+  const { locationId, timezone } = useLocation()
+  const [loadError, setLoadError] = useState(false)
   const [events,   setEvents]   = useState([])
   // Map of eventId -> count of signups. Admin view uses a richer structure;
   // the player side only needs the tally for the capacity meter.
@@ -36,7 +40,7 @@ export default function EventsPage({ session }) {
     if (!locationId) return
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locationId, session?.user?.id])
+  }, [locationId, timezone, session?.user?.id])
 
   function showToast(msg, type = 'success') {
     setToast({ msg, type })
@@ -57,6 +61,7 @@ export default function EventsPage({ session }) {
       supabase.from('app_events')
         .select('id, title, description, event_date, capacity')
         .eq('location_id', locationId)
+        .eq('is_published', true)
         .order('event_date', { ascending: true }),
       supabase.from('event_signups')
         .select('event_id, player_id')
@@ -90,10 +95,10 @@ export default function EventsPage({ session }) {
     })
 
     // Keep upcoming only; past events stay out of the player feed.
-    const today = new Date(); today.setHours(0, 0, 0, 0)
-    const upcoming = (evRows || []).filter(e =>
-      e.event_date && new Date(e.event_date + 'T00:00:00') >= today
-    )
+    const today = venueDay(new Date(), timezone)
+    const upcoming = (evRows || []).map(e => ({ ...e, day: eventDay(e.event_date, timezone) }))
+      .filter(e => e.day >= today)
+    setLoadError(Boolean(evErr))
 
     setEvents(upcoming)
     setCounts(cnt)
@@ -198,6 +203,7 @@ export default function EventsPage({ session }) {
       <div style={styles.pageHeader}>
         <h1 style={styles.pageTitle}>Events</h1>
         <p style={styles.pageSubtitle}>Tournaments & special events</p>
+        <Link to="/alerts">Manage event notifications</Link>
       </div>
 
       {/* Tournaments — scored standalone events */}
@@ -292,6 +298,10 @@ export default function EventsPage({ session }) {
 
       {loading ? (
         <div style={styles.loading}>Loading events...</div>
+      ) : !session && events.length === 0 ? (
+        <div style={styles.emptyWrap}><Link to="/league">Sign in to see member events and RSVP</Link></div>
+      ) : loadError ? (
+        <div role="alert">Events could not be loaded. <Button onClick={load}>Try again</Button></div>
       ) : events.length === 0 && tournaments.length === 0 ? (
         <div style={styles.emptyWrap}>
           <EmptyState
@@ -308,7 +318,7 @@ export default function EventsPage({ session }) {
             const joined   = myRsvps.has(evt.id)
             const canRsvp  = !!myPlayer?.id
             const busy     = busyId === evt.id
-            const dateObj  = new Date(evt.event_date + 'T00:00:00')
+            const dateObj  = parseLocalDate(evt.day)
             const monthTxt = dateObj.toLocaleDateString('en-US', { month: 'short' })
             const dayTxt   = dateObj.toLocaleDateString('en-US', { day: 'numeric' })
 

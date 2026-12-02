@@ -102,6 +102,7 @@ export default function AdminAlerts() {
           'Authorization': `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
+          locationId,
           title:     title.trim(),
           body:      body.trim(),
           sentBy:    `${appName} Admin`,

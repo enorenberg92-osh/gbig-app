@@ -12,6 +12,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import webpush from 'npm:web-push@3.6.7'
+import { eventDay, venueDay } from '../_shared/appEventDate.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin':  '*',
@@ -29,8 +30,11 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
 
   try {
-    const { title, body, sentBy, expiresAt } = await req.json()
-    if (!title || !body) return json({ error: 'title and body required' }, 400)
+    const input = await req.json()
+    const { eventId, locationId: requestedLocation, expiresAt } = input
+    let { title, body, sentBy } = input
+    if (eventId && !requestedLocation) return json({ error: 'Event location required' }, 400)
+    if (!eventId && (!title || !body)) return json({ error: 'title and body required' }, 400)
 
     // expiresAt is optional. Must be ISO-8601 or null. Reject obvious garbage
     // so we don't DB-write a string that Postgres will choke on later.
@@ -72,9 +76,6 @@ Deno.serve(async (req) => {
       auth: { autoRefreshToken: false, persistSession: false },
     })
 
-    // An admin can run multiple locations; a maybeSingle() here would throw
-    // the moment someone administers two. Take all rows and pick the first
-    // (single-location admins — the normal case — are unaffected).
     const { data: adminRows, error: adminErr } = await admin
       .from('location_admins')
       .select('location_id, role')
@@ -83,22 +84,49 @@ Deno.serve(async (req) => {
     if (adminErr) throw adminErr
     if (!adminRows?.length) return json({ error: 'Not an admin for any location' }, 403)
 
-    const locationId = adminRows[0].location_id
+    const locationId = requestedLocation || (adminRows.length === 1 ? adminRows[0].location_id : null)
+    if (!locationId) return json({ error: 'Select a location and try again.' }, 400)
+    if (!adminRows.some(row => row.location_id === locationId)) return json({ error: 'Not an admin for this location' }, 403)
 
     // Per-location push branding: icon convention /branding/<slug>-icon-192.png.
-    const { data: locRow } = await admin
+    const { data: locRow, error: locErr } = await admin
       .from('locations')
-      .select('slug')
+      .select('slug, name, timezone')
       .eq('id', locationId)
       .maybeSingle()
+    if (locErr) throw locErr
+    if (eventId) {
+      if (locRow?.slug !== 'gbig') return json({ error: 'Event announcements are enabled for Green Bay.' }, 403)
+      const { data: event, error } = await admin.from('app_events')
+        .select('title, description, event_date')
+        .eq('id', eventId).eq('location_id', locationId).eq('is_published', true).maybeSingle()
+      if (error) throw error
+      if (!event) return json({ error: 'Published event not found at this location.' }, 404)
+      const timezone = locRow.timezone || 'America/Chicago'
+      const day = eventDay(event.event_date, timezone)
+      if (day < venueDay(new Date(), timezone)) return json({ error: 'Choose an upcoming event.' }, 400)
+      const label = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
+        .format(new Date(day + 'T12:00:00Z'))
+      title = event.title
+      body = `${label} · ${event.description?.trim() || 'Open Events for details and signup.'}`.slice(0, 180)
+      sentBy = locRow.name
+    }
     const iconPath = locRow?.slug ? `/branding/${locRow.slug}-icon-192.png` : '/icon-192.png'
 
     // ── 3. Configure web-push and record the alert ──────────────────────────
     webpush.setVapidDetails(`mailto:${vapidEmail}`, vapidPub, vapidPriv)
 
+    const { data: subs, error: subErr } = await admin
+      .from('push_subscriptions')
+      .select('endpoint, p256dh, auth_key')
+      .eq('location_id', locationId)
+    if (subErr) throw subErr
+
     const { error: insertErr } = await admin
       .from('alerts')
       .insert({
+        // A single alert per event also guards concurrent or repeated sends.
+        ...(eventId ? { id: eventId } : {}),
         title,
         body,
         sent_by:     sentBy || 'Admin',
@@ -107,15 +135,12 @@ Deno.serve(async (req) => {
         // client-side expiry picker computed (24h / 7d / 30d / never).
         expires_at:  expiresAt || null,
       })
+    if (eventId && insertErr?.code === '23505') {
+      return json({ error: 'An announcement for this event has already been posted.' }, 409)
+    }
     if (insertErr) throw insertErr
 
     // ── 4. Load subscriptions FOR THIS LOCATION ONLY ────────────────────────
-    const { data: subs, error: subErr } = await admin
-      .from('push_subscriptions')
-      .select('endpoint, p256dh, auth_key')
-      .eq('location_id', locationId)
-
-    if (subErr) throw subErr
     console.log(`[send-alert] location=${locationId} subs=${subs?.length ?? 0}`)
 
     if (!subs || subs.length === 0) {
@@ -129,8 +154,8 @@ Deno.serve(async (req) => {
     const payload = JSON.stringify({
       title,
       body,
-      tag:  'league-alert',
-      url:  '/#/alerts',
+      tag:  eventId ? `event-${eventId}` : 'league-alert',
+      url:  eventId ? '/events' : '/alerts',
       icon: iconPath,
     })
 
@@ -156,12 +181,12 @@ Deno.serve(async (req) => {
       } else {
         const code = (r.reason as { statusCode?: number })?.statusCode
         console.error(`[send-alert] sub ${i} failed: statusCode=${code}`)
-        if (code === 410) expired.push(subs[i].endpoint)
+        if (code === 410 || code === 404) expired.push(subs[i].endpoint)
       }
     })
 
     if (expired.length) {
-      await admin.from('push_subscriptions').delete().in('endpoint', expired)
+      await admin.from('push_subscriptions').delete().eq('location_id', locationId).in('endpoint', expired)
       console.log(`[send-alert] removed ${expired.length} expired subscription(s)`)
     }
 
