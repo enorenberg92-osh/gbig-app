@@ -7,6 +7,8 @@ import { Button, Toast, Callout, EmptyState, Input } from '../ui'
 import { supabase } from '../../lib/supabase'
 import { useLocation } from '../../context/LocationContext'
 import ConfirmDialog from '../ConfirmDialog'
+import { formatLocalDate } from '../../lib/dateUtils'
+import { eventDay, venueDay } from '../../../supabase/functions/_shared/appEventDate.mjs'
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  AdminEvents — CRUD + attendee tracking for the app_events table.
@@ -26,7 +28,10 @@ const BLANK_FORM = {
 }
 
 export default function AdminEvents() {
-  const { locationId } = useLocation()
+  const { locationId, timezone, location, appName } = useLocation()
+  const [sending, setSending] = useState(false)
+  const [sendResult, setSendResult] = useState('')
+  const [loadError, setLoadError] = useState(false)
 
   const [events, setEvents]                 = useState([])
   const [signupsByEvent, setSignupsByEvent] = useState({}) // eventId -> [{player_id, name, email, created_at}]
@@ -55,7 +60,7 @@ export default function AdminEvents() {
       { data: players },
     ] = await Promise.all([
       supabase.from('app_events')
-        .select('id, title, description, event_date, capacity, created_at')
+        .select('id, title, description, event_date, capacity, created_at, is_published')
         .eq('location_id', locationId)
         .order('event_date', { ascending: true }),
       supabase.from('event_signups')
@@ -87,7 +92,8 @@ export default function AdminEvents() {
       byEvent[s.event_id].push(entry)
     })
 
-    setEvents(evRows || [])
+    setLoadError(Boolean(evErr))
+    setEvents((evRows || []).map(e => ({ ...e, day: eventDay(e.event_date, timezone) })))
     setSignupsByEvent(byEvent)
     setLoading(false)
   }
@@ -102,8 +108,7 @@ export default function AdminEvents() {
       id:          evt.id,
       title:       evt.title || '',
       description: evt.description || '',
-      // <input type="date"> wants yyyy-MM-dd. event_date is already DATE in PG.
-      event_date:  evt.event_date ? String(evt.event_date).slice(0, 10) : '',
+      event_date:  evt.day,
       capacity:    evt.capacity == null ? '' : String(evt.capacity),
     })
     setEditing(true)
@@ -132,9 +137,11 @@ export default function AdminEvents() {
     const payload = {
       title,
       description: form.description.trim() || null,
-      event_date:  form.event_date,
       capacity,
       location_id: locationId,
+    }
+    if (!form.id || events.find(e => e.id === form.id)?.day !== form.event_date) {
+      payload.event_date = form.event_date
     }
 
     let error
@@ -186,9 +193,35 @@ export default function AdminEvents() {
   // ── Render ─────────────────────────────────────────────────────────────────
   if (loading) return <div style={styles.loading}>Loading…</div>
 
-  const today = new Date(); today.setHours(0, 0, 0, 0)
-  const upcoming = events.filter(e => e.event_date && new Date(e.event_date + 'T00:00:00') >= today)
-  const past     = events.filter(e => !e.event_date || new Date(e.event_date + 'T00:00:00') <  today)
+  const today = venueDay(new Date(), timezone)
+  const upcoming = events.filter(e => e.day >= today)
+  const past = events.filter(e => e.day < today)
+
+  function announce(evt) {
+    setDialog({
+      message: `Send a push notification for "${evt.title}" to subscribed ${appName} devices now?`,
+      confirmLabel: 'Send now',
+      destructive: false,
+      onConfirm: async () => {
+        setSending(true)
+        setSendResult('')
+        try {
+          const { data, error } = await supabase.functions.invoke('send-alert', {
+            body: { eventId: evt.id, locationId },
+          })
+          if (error) {
+            const details = await error.context?.json?.().catch(() => null)
+            throw new Error(details?.error || error.message)
+          }
+          setSendResult(`"${evt.title}" posted to Alerts. Push accepted for ${data.sent} devices. Failed: ${data.fails}.`)
+        } catch (err) {
+          setSendResult(err.message)
+        } finally {
+          setSending(false)
+        }
+      },
+    })
+  }
 
   return (
     <div style={styles.container}>
@@ -200,6 +233,8 @@ export default function AdminEvents() {
         />
       )}
       <Toast toast={toast} />
+      {loadError && <Callout tone="warning">Events could not be loaded. <button onClick={load}>Try again</button></Callout>}
+      {sendResult && <div role="status"><Callout>{sendResult}</Callout></div>}
 
       {/* New / edit form — inline at top when open. Keeps admin on one page. */}
       {editing ? (
@@ -221,7 +256,7 @@ export default function AdminEvents() {
         </Button>
       )}
 
-      {events.length === 0 && !editing ? (
+      {loadError ? null : events.length === 0 && !editing ? (
         <EmptyState
           icon={<CalendarX size={38} strokeWidth={1.5} />}
           title="No events yet"
@@ -231,6 +266,8 @@ export default function AdminEvents() {
         <>
           <EventSection
             title="Upcoming"
+            onAnnounce={location.slug === 'gbig' ? announce : undefined}
+            sending={sending}
             events={upcoming}
             signupsByEvent={signupsByEvent}
             expandedId={expandedId}
@@ -335,7 +372,7 @@ function EventForm({ form, setForm, saving, onCancel, onSave }) {
 
 function EventSection({
   title, events, signupsByEvent, expandedId, setExpandedId,
-  onEdit, onDelete, onRemoveSignup, emptyText, dimmed,
+  onEdit, onDelete, onRemoveSignup, onAnnounce, sending, emptyText, dimmed,
 }) {
   if (events.length === 0 && !emptyText) return null
 
@@ -362,7 +399,7 @@ function EventSection({
               <div style={styles.eventTop}>
                 <div style={styles.eventDateChip}>
                   <CalendarDays size={14} strokeWidth={2} style={{ marginRight: 4 }} />
-                  {formatDate(evt.event_date)}
+                  {formatLocalDate(evt.day, { month: 'short', day: 'numeric', year: 'numeric' }) || 'TBD'}
                 </div>
                 <div style={styles.eventActions}>
                   <button
@@ -385,6 +422,11 @@ function EventSection({
               </div>
 
               <div style={styles.eventTitleText}>{evt.title}</div>
+              {onAnnounce && evt.is_published && (
+                <Button variant="secondary" size="sm" disabled={sending} onClick={() => onAnnounce(evt)}>
+                  Send event notification
+                </Button>
+              )}
               {evt.description && (
                 <div style={styles.eventDesc}>{evt.description}</div>
               )}
@@ -445,14 +487,6 @@ function EventSection({
       )}
     </div>
   )
-}
-
-function formatDate(d) {
-  if (!d) return 'TBD'
-  // Treat bare DATE strings as local (not UTC) so a 2026-04-25 event doesn't
-  // render as Apr 24 in Central Time.
-  const dt = new Date(d + 'T00:00:00')
-  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 const styles = {

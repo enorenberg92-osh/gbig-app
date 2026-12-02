@@ -30,6 +30,7 @@ export default function AlertsPage({ session, accountNotifications }) {
   const [loading, setLoading]           = useState(true)
   const [notifStatus, setNotifStatus]   = useState('unknown') // 'unknown'|'unsupported'|'denied'|'prompt'|'subscribed'
   const [subscribing, setSubscribing]   = useState(false)
+  const [pushError, setPushError] = useState('')
 
   // ── Load past alerts ─────────────────────────────────────────
   // Only surface "active" alerts: either no expiry set, or expiry is in the
@@ -78,7 +79,7 @@ export default function AlertsPage({ session, accountNotifications }) {
 
   // ── Check current notification permission state ──────────────
   const checkStatus = useCallback(async () => {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
       setNotifStatus('unsupported'); return
     }
     const perm = Notification.permission
@@ -92,14 +93,21 @@ export default function AlertsPage({ session, accountNotifications }) {
     }
   }, [])
 
-  useEffect(() => { checkStatus() }, [checkStatus])
+  useEffect(() => { checkStatus().catch(() => setPushError('Could not check this device’s notification settings.')) }, [checkStatus])
 
   // ── Subscribe to push ────────────────────────────────────────
   const handleSubscribe = async () => {
     setSubscribing(true)
+    setPushError('')
     try {
+      if (!VAPID_PUBLIC_KEY) throw new Error('Push notifications have not been configured for this app.')
+      const permission = await Notification.requestPermission()
+      if (permission !== 'granted') {
+        setNotifStatus(permission === 'denied' ? 'denied' : 'prompt')
+        return
+      }
       const reg  = await navigator.serviceWorker.ready
-      const sub  = await reg.pushManager.subscribe({
+      const sub  = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
       })
@@ -115,6 +123,7 @@ export default function AlertsPage({ session, accountNotifications }) {
     } catch (err) {
       console.error('Push subscribe error:', err)
       if (Notification.permission === 'denied') setNotifStatus('denied')
+      else setPushError('Could not enable notifications. Please try again.')
     } finally {
       setSubscribing(false)
     }
@@ -133,6 +142,8 @@ export default function AlertsPage({ session, accountNotifications }) {
 
   return (
     <div style={styles.page}>
+      {pushError && <p style={styles.optInBanner} role="alert">{pushError}</p>}
+      {notifStatus === 'unsupported' && <p style={styles.optInBanner}>This browser does not support push here. On iPhone, add the app to your Home Screen and open it there.</p>}
 
       {/* ── Notification opt-in banner ─────────────────────── */}
       {notifStatus === 'prompt' && (
@@ -140,7 +151,7 @@ export default function AlertsPage({ session, accountNotifications }) {
           <span style={styles.optInIcon}>🔔</span>
           <div style={styles.optInText}>
             <p style={styles.optInTitle}>Get important alerts</p>
-            <p style={styles.optInBody}>Receive league updates, score reminders, and sub requests for location admins.</p>
+            <p style={styles.optInBody}>Receive event announcements, league updates, score reminders, and sub requests for location admins.</p>
           </div>
           <button style={styles.optInBtn} onClick={handleSubscribe} disabled={subscribing}>
             {subscribing ? '…' : 'Enable'}
