@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { useLocation as useRouterLocation, useNavigate } from 'react-router-dom'
 import {
   Users, Upload, User, Lock, Unlock, Target, KeyRound,
-  CheckCircle2, BarChart3, Handshake, X, Plus, Inbox, Search,
+  CheckCircle2, BarChart3, Handshake, X, Plus, Inbox, Search, Download,
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import PlayerProfile from '../PlayerProfile'
@@ -14,12 +14,13 @@ import { Button, Toast, EmptyState, Input } from '../ui'
 import { loadWorkingLeague } from '../../lib/leagueUtils'
 import { mutationErrorMessage } from '../../lib/rpcErrors'
 import { withSeasonSkinsEnrollment } from '../../lib/loadSkinsRound'
+import { PLAYER_EXPORT_PATH, hasPlayerExport } from '../../lib/playerExport'
 
 const EMPTY_PLAYER_FORM = { name: '', email: '', handicap: '', in_skins: false, handicap_locked: false, league_password: 'password' }
 const EMPTY_TEAM_FORM   = { name: '', player1_id: '', player2_id: '' }
 
 export default function AdminPlayers() {
-  const { locationId } = useLocation()
+  const { locationId, location } = useLocation()
   const [players, setPlayers]         = useState([])
   const [teams, setTeams]             = useState([])
   const [loading, setLoading]         = useState(true)
@@ -535,6 +536,13 @@ export default function AdminPlayers() {
       <Toast toast={toast} />
 
       {/* ── PLAYERS SECTION ── */}
+      {hasPlayerExport(location) && (
+        <div>
+          <Button variant="secondary" size="sm" icon={<Download size={15} />} onClick={() => navigate(PLAYER_EXPORT_PATH)}>
+            Export players
+          </Button>
+        </div>
+      )}
       {loginPlayer && loginPlayer.location_id === locationId && (
         <PlayerLoginEditor
           key={locationId + ':' + loginPlayer.id}
