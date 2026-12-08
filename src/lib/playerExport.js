@@ -43,12 +43,20 @@ export const PLAYER_EXPORT_FIELDS = [
 const fieldMap = new Map(PLAYER_EXPORT_FIELDS.map(field => [field.id, field]))
 const byText = new Intl.Collator('en-US', { sensitivity: 'base', numeric: true })
 const adminRoles = new Set(['admin', 'super_admin'])
+const exportVenues = new Map([
+  ['gbig', { label: 'Green Bay', filenamePrefix: 'gbig' }],
+  ['appleton', { label: 'Appleton', filenamePrefix: 'appleton' }],
+])
 const cleanText = value => typeof value === 'string' ? value.trim() : ''
 const textOrNull = value => cleanText(value) || null
 const boolOrNull = value => typeof value === 'boolean' ? value : null
 
+export function playerExportVenue(location) {
+  return location?.id ? exportVenues.get(location.slug) ?? null : null
+}
+
 export function hasPlayerExport(location) {
-  return Boolean(location?.id && location.slug === 'gbig')
+  return Boolean(playerExportVenue(location))
 }
 
 export function playerExportColumns(ids) {
@@ -69,7 +77,7 @@ async function complete(makeQuery) {
 }
 
 async function requireExportStaff(client, location, actorId, signal) {
-  if (!hasPlayerExport(location) || !actorId) throw new Error('This export is for Green Bay staff only.')
+  if (!hasPlayerExport(location) || !actorId) throw new Error('This export is for this venue’s staff only.')
 
   // Recheck the venue-specific role before loading any exporter data.
   // Existing Supabase policies and the app's admin gate remain unchanged.
@@ -79,7 +87,7 @@ async function requireExportStaff(client, location, actorId, signal) {
     .from('location_admins').select('role').eq('user_id', actorId).eq('location_id', locationId))
     .maybeSingle()
   if (authError) throw new Error('Staff access could not be verified. Please try again.')
-  if (!adminRoles.has(membership?.role)) throw new Error('This export is for Green Bay staff only.')
+  if (!adminRoles.has(membership?.role)) throw new Error('This export is for this venue’s staff only.')
   return addSignal
 }
 
@@ -108,7 +116,7 @@ export async function loadPlayerExport(client, { location, actorId, columns, lea
     query = leagueId ? query.eq('id', leagueId) : query.eq('is_working', true)
     const { data, error } = await addSignal(query).maybeSingle()
     if (error || (leagueId && (!data || data.id !== leagueId))) {
-      throw new Error('The selected Green Bay league session could not be loaded.')
+      throw new Error('The selected league session could not be loaded for this venue.')
     }
     league = data
   }
