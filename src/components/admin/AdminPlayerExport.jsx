@@ -8,7 +8,7 @@ import { dateKeyInTimeZone, formatLocalDate } from '../../lib/dateUtils'
 import {
   ALL_LEAGUE_DAYS, ALL_VENUE_PLAYERS, DEFAULT_PLAYER_COLUMNS, NO_LEAGUE_DAY,
   filterPlayerExportDay, loadPlayerExport, loadPlayerExportSessions, PLAYER_EXPORT_FIELDS,
-  playerCell, playerExportColumns, playerExportCsv, playerExportDays, viewPlayerExport,
+  playerCell, playerExportColumns, playerExportCsv, playerExportDays, playerExportVenue, viewPlayerExport,
 } from '../../lib/playerExport'
 import { Button, Input } from '../ui'
 import './player-export.css'
@@ -41,6 +41,7 @@ function ReportTable({ rows, fields }) {
 
 export default function AdminPlayerExport({ actorId }) {
   const { appName, location, timezone } = useLocation()
+  const venue = playerExportVenue(location)
   const [snapshot, setSnapshot] = useState(null)
   const [failure, setFailure] = useState(null)
   const [retry, setRetry] = useState(0)
@@ -115,7 +116,7 @@ export default function AdminPlayerExport({ actorId }) {
     (asOf ? ' · As of ' + asOf : '') + leagueDetail
 
   function downloadCsv() {
-    if (!ready || !rows.length || !fields.length) return
+    if (!venue || !ready || !rows.length || !fields.length) return
     const file = new Blob(['\uFEFF', playerExportCsv(rows, ids)], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(file)
     const link = document.createElement('a')
@@ -123,7 +124,7 @@ export default function AdminPlayerExport({ actorId }) {
     const scopeLabel = isLeague
       ? (ready.leagueName + '-' + dayLabel).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-'
       : ''
-    link.download = 'gbig-players-' + scopeLabel + ready.date + '.csv'
+    link.download = venue.filenamePrefix + '-players-' + scopeLabel + ready.date + '.csv'
     document.body.append(link)
     link.click()
     link.remove()
@@ -144,16 +145,18 @@ export default function AdminPlayerExport({ actorId }) {
     </label>
   )
 
+  if (!venue) return null
+
   return (
     <section className="player-export" aria-labelledby="player-export-title">
       <Link className="player-export-back" to="/league/admin/players">‹ Back to Players</Link>
       <h2 id="player-export-title">Player export</h2>
-      <p>Export a whole league session in one file, a single day, or every Green Bay player. The CSV follows your columns, filters and sort order.</p>
+      <p>Export a whole league session in one file, a single day, or every {venue.label} player. The CSV follows your columns, filters and sort order.</p>
       <div className="player-export-controls">
         <label>
           League session
           <select value={scope ?? ALL_VENUE_PLAYERS} disabled={!sessions} onChange={event => changeScope(event.target.value)}>
-            <option value={ALL_VENUE_PLAYERS}>All Green Bay players</option>
+            <option value={ALL_VENUE_PLAYERS}>All {venue.label} players</option>
             {(sessions ?? []).map(league => (
               <option key={league.id} value={league.id}>
                 {league.name}{league.start_date ? ' · ' + formatLocalDate(league.start_date, dateOptions) : ''}
@@ -226,7 +229,7 @@ export default function AdminPlayerExport({ actorId }) {
           <p className="player-export-summary" role="status">{summary}</p>
           {rows.length === 0 ? (
             filtersActive ? <Button variant="secondary" onClick={clearFilters}>Clear filters</Button>
-              : <p>{isLeague ? 'No players are rostered in this league session.' : 'No players were found for Green Bay.'}</p>
+              : <p>{isLeague ? 'No players are rostered in this league session.' : 'No players were found for ' + venue.label + '.'}</p>
           ) : (
             <>
               <div className="player-export-actions">

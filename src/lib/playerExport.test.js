@@ -2,16 +2,18 @@ import { describe, expect, it } from 'vitest'
 import {
   ALL_LEAGUE_DAYS, DEFAULT_PLAYER_COLUMNS, NO_LEAGUE_DAY, filterPlayerExportDay,
   hasPlayerExport, loadPlayerExport, loadPlayerExportSessions, playerExportColumns, playerExportDays, savedSlotDay,
-  playerExportCsv, viewPlayerExport,
+  playerExportCsv, playerExportVenue, viewPlayerExport,
 } from './playerExport'
 import { readCSV } from './rosterImport'
 
 const location = { id: 'green-bay-id', slug: 'gbig' }
 const staff = { location, actorId: 'staff-a', columns: DEFAULT_PLAYER_COLUMNS }
+const appleton = { id: 'appleton-id', slug: 'appleton' }
 
-function makeClient({ role = 'admin', players = [], league = null, sessions = [], teams = [], skins = [], failAt = -1, authError = null } = {}) {
+function makeClient({ role = 'admin', players = [], league = null, sessions = [], teams = [], skins = [], failAt = -1, authError = null, memberships = null } = {}) {
   const calls = []
   const tables = { players, teams, league_config: sessions, league_skins_enrollments: skins }
+  const matchesScope = (row, call) => !memberships || call.filters.every(([key, value]) => row[key] === value)
   const result = {
     calls,
     from(table) {
@@ -23,13 +25,20 @@ function makeClient({ role = 'admin', players = [], league = null, sessions = []
         order(key) { call.orders.push(key); return this },
         in(key, values) { call.ids = [key, values]; return this },
         abortSignal(signal) { call.signal = signal; return this },
-        maybeSingle() { return table === 'league_config'
-          ? { data: league, error: null } : { data: role && { role }, error: authError } },
+        maybeSingle() {
+          if (table === 'league_config') {
+            return { data: memberships ? sessions.find(row => matchesScope(row, call)) ?? null : league, error: null }
+          }
+          return {
+            data: memberships ? memberships.find(row => matchesScope(row, call)) ?? null : role && { role },
+            error: authError,
+          }
+        },
         range(start, end) {
           call.range = [start, end]
           return table === 'players' && start === failAt
             ? { data: null, error: new Error('failed page') }
-            : { data: (call.ids ? tables[table].filter(row => call.ids[1].includes(row[call.ids[0]])) : tables[table])
+            : { data: tables[table].filter(row => matchesScope(row, call) && (!call.ids || call.ids[1].includes(row[call.ids[0]])))
               .slice(start, Math.min(end + 1, start + 100)), error: null }
         },
       }
@@ -38,11 +47,14 @@ function makeClient({ role = 'admin', players = [], league = null, sessions = []
   return result
 }
 
-describe('GBIG player export', () => {
-  it('only enables the feature for the Green Bay deployment', () => {
+describe('venue player export', () => {
+  it('only enables the feature for Green Bay and Appleton locations', () => {
     expect(hasPlayerExport(location)).toBe(true)
-    expect(hasPlayerExport({ id: 'other', slug: 'appleton' })).toBe(false)
-    expect(hasPlayerExport({ slug: 'gbig' })).toBe(false)
+    expect(hasPlayerExport(appleton)).toBe(true)
+    expect(playerExportVenue(appleton)).toEqual({ label: 'Appleton', filenamePrefix: 'appleton' })
+    expect(playerExportVenue(location)).toEqual({ label: 'Green Bay', filenamePrefix: 'gbig' })
+    expect(hasPlayerExport({ id: 'other', slug: 'other' })).toBe(false)
+    expect(hasPlayerExport({ slug: 'appleton' })).toBe(false)
   })
 
   it('requires a fresh staff role for this venue before reading player data', async () => {
@@ -56,7 +68,7 @@ describe('GBIG player export', () => {
     await expect(loadPlayerExport(missing, staff)).rejects.toThrow('staff only')
     expect(missing.calls).toHaveLength(1)
     const denied = makeClient()
-    await expect(loadPlayerExport(denied, { ...staff, location: { id: 'other', slug: 'appleton' } })).rejects.toThrow('staff only')
+    await expect(loadPlayerExport(denied, { ...staff, location: { id: 'other', slug: 'other' } })).rejects.toThrow('staff only')
     await expect(loadPlayerExport(denied, { ...staff, actorId: undefined })).rejects.toThrow('staff only')
     expect(denied.calls).toHaveLength(0)
   })
@@ -147,6 +159,65 @@ describe('GBIG player export', () => {
     expect(playerExportCsv(rows, ids)).not.toMatch(/never-export|example\.invalid|hidden/)
   })
 })
+describe('Appleton staff export isolation', () => {
+  const aigStaff = { ...staff, actorId: 'aig-admin', location: appleton }
+  const fixture = {
+    memberships: [
+      { user_id: 'aig-admin', location_id: appleton.id, role: 'admin' },
+      { user_id: staff.actorId, location_id: location.id, role: 'admin' },
+    ],
+    sessions: [
+      { id: 'appleton-winter', location_id: appleton.id, name: 'Appleton Winter', is_working: true },
+      { id: 'green-bay-winter', location_id: location.id, name: 'Green Bay Winter', is_working: true },
+    ],
+    teams: [
+      { id: 'appleton-team', name: 'Appleton team', league_id: 'appleton-winter', location_id: appleton.id, player1_id: 'aig-1', player2_id: 'aig-2' },
+      { id: 'green-bay-team', name: 'Green Bay team', league_id: 'green-bay-winter', location_id: location.id, player1_id: 'gb-1' },
+    ],
+    players: [
+      { id: 'aig-1', name: 'Fixture Appleton One', location_id: appleton.id, handicap: 5, time_slot: 'Monday 5 p.m.' },
+      { id: 'aig-2', name: 'Fixture Appleton Two', location_id: appleton.id, handicap: 8 },
+      { id: 'aig-3', name: 'Fixture Appleton Unassigned', location_id: appleton.id, handicap: 11 },
+      { id: 'gb-1', name: 'Fixture Green Bay One', location_id: location.id, handicap: 6 },
+    ],
+    skins: [
+      { player_id: 'aig-1', location_id: appleton.id, league_id: 'appleton-winter', enrolled: true },
+      { player_id: 'gb-1', location_id: location.id, league_id: 'green-bay-winter', enrolled: true },
+    ],
+  }
+
+  it('reuses the Appleton admin role and scopes every report query and CSV to Appleton', async () => {
+    const client = makeClient(fixture)
+    expect((await loadPlayerExportSessions(client, aigStaff)).map(row => row.id)).toEqual(['appleton-winter'])
+    const columns = [...DEFAULT_PLAYER_COLUMNS, 'team', 'skins']
+    const whole = await loadPlayerExport(client, { ...aigStaff, columns })
+    expect(whole.rows.map(row => row.id)).toEqual(['aig-1', 'aig-2', 'aig-3'])
+    const session = await loadPlayerExport(client, { ...aigStaff, leagueId: 'appleton-winter', columns })
+    expect(session.rows.map(row => row.id)).toEqual(['aig-1', 'aig-2'])
+    expect(playerExportDays(session.rows)).toEqual(['Monday', NO_LEAGUE_DAY])
+    expect(readCSV(playerExportCsv(session.rows, columns))).toEqual([
+      ['Name', 'Current handicap', 'Team name', 'League skins'],
+      ['Fixture Appleton One', '5', 'Appleton team', 'Yes'],
+      ['Fixture Appleton Two', '8', 'Appleton team', 'No'],
+    ])
+    expect(client.calls.every(call => call.filters.some(([key, value]) => key === 'location_id' && value === appleton.id))).toBe(true)
+    const gb = await loadPlayerExport(makeClient(fixture), staff)
+    expect(gb.rows.map(row => row.id)).toEqual(['gb-1'])
+  })
+
+  it('does not accept another venue’s admin role or foreign league selection', async () => {
+    for (const opts of [{ ...staff, location: appleton }, { ...aigStaff, location }]) {
+      const denied = makeClient(fixture)
+      await expect(loadPlayerExportSessions(denied, opts)).rejects.toThrow('staff only')
+      await expect(loadPlayerExport(denied, opts)).rejects.toThrow('staff only')
+      expect(denied.calls.every(call => call.table === 'location_admins')).toBe(true)
+    }
+    const shared = makeClient(fixture)
+    await expect(loadPlayerExport(shared, { ...aigStaff, leagueId: 'green-bay-winter' })).rejects.toThrow('selected league session')
+    expect(shared.calls.map(call => call.table)).toEqual(['location_admins', 'league_config'])
+  })
+})
+
 describe('whole league session export', () => {
   it('only lists Green Bay sessions after the staff check', async () => {
     const session = { id: 'winter', name: 'Winter League', start_date: '2026-11-09', is_working: true }
@@ -200,7 +271,7 @@ describe('whole league session export', () => {
     expect(client.calls.filter(call => call.table === 'players' && call.range[0] === 0).map(call => call.ids[1].length)).toEqual([75, 75, 30])
     await expect(loadPlayerExport(makeClient({ ...overview, players: players.slice(1) }), { ...staff, leagueId: 'winter' })).rejects.toThrow('Some players')
     const wrong = makeClient(overview)
-    await expect(loadPlayerExport(wrong, { ...staff, leagueId: 'foreign' })).rejects.toThrow('selected Green Bay')
+    await expect(loadPlayerExport(wrong, { ...staff, leagueId: 'foreign' })).rejects.toThrow('selected league session')
     expect(wrong.calls.some(call => call.table === 'players' || call.table === 'teams')).toBe(false)
   })
 
