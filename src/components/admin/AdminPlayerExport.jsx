@@ -6,8 +6,9 @@ import { useLocation } from '../../context/LocationContext'
 import { supabase } from '../../lib/supabase'
 import { dateKeyInTimeZone, formatLocalDate } from '../../lib/dateUtils'
 import {
-  DEFAULT_PLAYER_COLUMNS, loadPlayerExport, PLAYER_EXPORT_FIELDS, playerCell,
-  playerExportColumns, playerExportCsv, viewPlayerExport,
+  ALL_LEAGUE_DAYS, ALL_VENUE_PLAYERS, DEFAULT_PLAYER_COLUMNS, NO_LEAGUE_DAY,
+  filterPlayerExportDay, loadPlayerExport, loadPlayerExportSessions, PLAYER_EXPORT_FIELDS,
+  playerCell, playerExportColumns, playerExportCsv, playerExportDays, viewPlayerExport,
 } from '../../lib/playerExport'
 import { Button, Input } from '../ui'
 import './player-export.css'
@@ -47,33 +48,69 @@ export default function AdminPlayerExport({ actorId }) {
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState('name')
   const [direction, setDirection] = useState('asc')
+  const [sessions, setSessions] = useState(null)
+  const [sessionError, setSessionError] = useState('')
+  const [scope, setScope] = useState(null)
+  const [day, setDay] = useState(ALL_LEAGUE_DAYS)
   const fields = playerExportColumns(ids)
   const columnKey = fields.map(field => field.id).join(',')
+  const isLeague = scope != null && scope !== ALL_VENUE_PLAYERS
+  const reportKey = scope + ':' + columnKey
 
   useEffect(() => {
-    if (!columnKey) return undefined
+    const abort = new AbortController()
+    setSessionError('')
+    loadPlayerExportSessions(supabase, { location, actorId, signal: abort.signal })
+      .then(available => {
+        if (abort.signal.aborted) return
+        setSessions(available)
+        setScope(current => current === ALL_VENUE_PLAYERS || available.some(league => league.id === current)
+          ? current : available.find(league => league.is_working)?.id ?? ALL_VENUE_PLAYERS)
+      })
+      .catch(error => {
+        if (!abort.signal.aborted) setSessionError(error.message || 'League sessions could not be loaded.')
+      })
+    return () => abort.abort()
+  }, [location, actorId, retry])
+
+  function changeScope(next) {
+    setScope(next)
+    setDay(ALL_LEAGUE_DAYS)
+    setSearch('')
+  }
+
+  useEffect(() => {
+    if (scope == null || !columnKey) return undefined
     const abort = new AbortController()
     setFailure(null)
     setSnapshot(null)
-    loadPlayerExport(supabase, { location, actorId, columns: columnKey.split(','), signal: abort.signal })
+    loadPlayerExport(supabase, {
+      location, actorId, columns: columnKey.split(','), signal: abort.signal, leagueId: isLeague ? scope : null,
+    })
       .then(report => {
-        if (!abort.signal.aborted) setSnapshot({ ...report, key: columnKey, date: dateKeyInTimeZone(timezone) })
+        if (!abort.signal.aborted) setSnapshot({ ...report, key: reportKey, date: dateKeyInTimeZone(timezone) })
       })
       .catch(error => {
-        if (!abort.signal.aborted) setFailure({ key: columnKey, message: error.message || 'The export could not be loaded.' })
+        if (!abort.signal.aborted) setFailure({ key: reportKey, message: error.message || 'The export could not be loaded.' })
       })
     return () => abort.abort()
-  }, [location, actorId, timezone, columnKey, retry])
+  }, [location, actorId, timezone, scope, isLeague, columnKey, reportKey, retry])
 
   // Do not print or export a stale snapshot while changed columns reload.
-  const ready = snapshot?.key === columnKey ? snapshot : null
-  const failed = failure?.key === columnKey ? failure : null
+  const ready = snapshot?.key === reportKey ? snapshot : null
+  const failed = failure?.key === reportKey ? failure : null
   const sorting = sort === 'name' || ids.includes(sort) ? sort : 'name'
-  const rows = useMemo(() => viewPlayerExport(ready?.rows ?? [], ids, search, sorting, direction),
-    [ready, ids, search, sorting, direction])
+  const rows = useMemo(() => viewPlayerExport(
+    filterPlayerExportDay(ready?.rows ?? [], isLeague ? day : ALL_LEAGUE_DAYS), ids, search, sorting, direction
+  ), [ready, ids, search, sorting, direction, isLeague, day])
+  const dayOptions = playerExportDays(ready?.rows ?? [], day)
+  const dayLabel = day === ALL_LEAGUE_DAYS ? 'All days' : day === NO_LEAGUE_DAY ? 'No day set' : day
+  const filtersActive = Boolean(search.trim() || (isLeague && day !== ALL_LEAGUE_DAYS))
+  const clearFilters = () => { setSearch(''); setDay(ALL_LEAGUE_DAYS) }
   const asOf = ready ? formatLocalDate(ready.date, dateOptions) : ''
-  const leagueDetail = !ready?.showsLeagueFields ? '' : ready.leagueName
-    ? ' · Working league: ' + ready.leagueName : ' · No working league; league fields are blank'
+  const leagueDetail = isLeague && ready ? ' · ' + ready.leagueName + ' · ' + dayLabel
+    : !ready?.showsLeagueFields ? '' : ready.leagueName
+      ? ' · Working league: ' + ready.leagueName : ' · No working league; league fields are blank'
   const summary = 'Showing ' + rows.length + ' of ' + (ready?.rows.length ?? 0) + ' players' +
     (asOf ? ' · As of ' + asOf : '') + leagueDetail
 
@@ -83,7 +120,10 @@ export default function AdminPlayerExport({ actorId }) {
     const url = URL.createObjectURL(file)
     const link = document.createElement('a')
     link.href = url
-    link.download = 'gbig-players-' + ready.date + '.csv'
+    const scopeLabel = isLeague
+      ? (ready.leagueName + '-' + dayLabel).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-'
+      : ''
+    link.download = 'gbig-players-' + scopeLabel + ready.date + '.csv'
     document.body.append(link)
     link.click()
     link.remove()
@@ -108,7 +148,30 @@ export default function AdminPlayerExport({ actorId }) {
     <section className="player-export" aria-labelledby="player-export-title">
       <Link className="player-export-back" to="/league/admin/players">‹ Back to Players</Link>
       <h2 id="player-export-title">Player export</h2>
-      <p>All Green Bay players, including anyone not on a team. The download uses your search, sort and selected columns.</p>
+      <p>Export a whole league session in one file, a single day, or every Green Bay player. The CSV follows your columns, filters and sort order.</p>
+      <div className="player-export-controls">
+        <label>
+          League session
+          <select value={scope ?? ALL_VENUE_PLAYERS} disabled={!sessions} onChange={event => changeScope(event.target.value)}>
+            <option value={ALL_VENUE_PLAYERS}>All Green Bay players</option>
+            {(sessions ?? []).map(league => (
+              <option key={league.id} value={league.id}>
+                {league.name}{league.start_date ? ' · ' + formatLocalDate(league.start_date, dateOptions) : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        {isLeague && (
+          <label>
+            League day
+            <select value={day} onChange={event => setDay(event.target.value)}>
+              <option value={ALL_LEAGUE_DAYS}>All days (entire session)</option>
+              {dayOptions.map(value => <option key={value} value={value}>{value === NO_LEAGUE_DAY ? 'No day set' : value}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+      {isLeague && <p className="player-export-summary">Days use the saved time slot. All days also includes players with no day set.</p>}
       <details className="player-export-columns">
         <summary>Choose columns ({fields.length} selected)</summary>
         <div className="player-export-actions">
@@ -148,7 +211,12 @@ export default function AdminPlayerExport({ actorId }) {
           </select>
         </label>
       </div>
-      {!fields.length ? <p role="status">Choose at least one column to export.</p> : failed ? (
+      {sessionError ? (
+        <>
+          <p role="alert">{sessionError}</p>
+          <Button variant="secondary" onClick={() => setRetry(value => value + 1)}>Try again</Button>
+        </>
+      ) : !fields.length ? <p role="status">Choose at least one column to export.</p> : failed ? (
         <>
           <p role="alert">{failed.message}</p>
           <Button variant="secondary" onClick={() => setRetry(value => value + 1)}>Try again</Button>
@@ -157,14 +225,14 @@ export default function AdminPlayerExport({ actorId }) {
         <>
           <p className="player-export-summary" role="status">{summary}</p>
           {rows.length === 0 ? (
-            search.trim() ? <Button variant="secondary" onClick={() => setSearch('')}>Clear search</Button>
-              : <p>No players were found for Green Bay.</p>
+            filtersActive ? <Button variant="secondary" onClick={clearFilters}>Clear filters</Button>
+              : <p>{isLeague ? 'No players are rostered in this league session.' : 'No players were found for Green Bay.'}</p>
           ) : (
             <>
               <div className="player-export-actions">
                 <Button icon={<Download size={16} />} onClick={downloadCsv}>Download CSV ({rows.length})</Button>
                 <Button variant="secondary" icon={<Printer size={16} />} onClick={() => window.print()}>Print / Save PDF</Button>
-                {search.trim() && <Button variant="ghost" onClick={() => setSearch('')}>Clear search</Button>}
+                {filtersActive && <Button variant="ghost" onClick={clearFilters}>Clear filters</Button>}
               </div>
               <div className="player-export-scroll"><ReportTable rows={rows} fields={fields} /></div>
               {createPortal(

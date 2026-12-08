@@ -2,6 +2,29 @@ import { fetchAllRows } from './fetchAllRows'
 
 export const PLAYER_EXPORT_PATH = '/league/admin/players/export'
 export const DEFAULT_PLAYER_COLUMNS = ['name', 'handicap']
+export const ALL_VENUE_PLAYERS = 'all-venue'
+export const ALL_LEAGUE_DAYS = 'all-days'
+export const NO_LEAGUE_DAY = 'no-day'
+const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const shortDays = {
+  mon: 'Monday', tue: 'Tuesday', tues: 'Tuesday', wed: 'Wednesday', weds: 'Wednesday',
+  thu: 'Thursday', thur: 'Thursday', thurs: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday',
+}
+
+export function savedSlotDay(slot) {
+  const token = cleanText(slot).match(/^([a-z]+)(?=[^a-z]|$)/i)?.[1].toLowerCase()
+  return weekdays.find(day => day.toLowerCase() === token) ?? (Object.hasOwn(shortDays, token) ? shortDays[token] : NO_LEAGUE_DAY)
+}
+
+export function playerExportDays(rows, selected = ALL_LEAGUE_DAYS) {
+  const present = new Set(rows.map(row => row.day))
+  present.add(selected)
+  return [...weekdays, NO_LEAGUE_DAY].filter(day => present.has(day))
+}
+
+export function filterPlayerExportDay(rows, day) {
+  return day === ALL_LEAGUE_DAYS ? rows : rows.filter(row => row.day === day)
+}
 export const PLAYER_EXPORT_FIELDS = [
   { id: 'name', label: 'Name' },
   { id: 'firstName', label: 'First name' },
@@ -45,7 +68,7 @@ async function complete(makeQuery) {
   return data
 }
 
-export async function loadPlayerExport(client, { location, actorId, columns, signal }) {
+async function requireExportStaff(client, location, actorId, signal) {
   if (!hasPlayerExport(location) || !actorId) throw new Error('This export is for Green Bay staff only.')
 
   // Recheck the venue-specific role before loading any exporter data.
@@ -57,26 +80,41 @@ export async function loadPlayerExport(client, { location, actorId, columns, sig
     .maybeSingle()
   if (authError) throw new Error('Staff access could not be verified. Please try again.')
   if (!adminRoles.has(membership?.role)) throw new Error('This export is for Green Bay staff only.')
+  return addSignal
+}
 
+export async function loadPlayerExportSessions(client, { location, actorId, signal }) {
+  const addSignal = await requireExportStaff(client, location, actorId, signal)
+  return complete(() => addSignal(client.from('league_config')
+    .select('id,name,start_date,is_working').eq('location_id', location.id)
+    .order('start_date', { ascending: false, nullsFirst: false }).order('id')))
+}
+
+export async function loadPlayerExport(client, { location, actorId, columns, leagueId = null, signal }) {
+  const addSignal = await requireExportStaff(client, location, actorId, signal)
+  const locationId = location.id
   const fields = playerExportColumns(columns)
   const ids = new Set(fields.map(field => field.id))
   const wantsTeams = fields.some(field => field.league === 'team')
   const wantsSkins = ids.has('skins')
   const readCols = ['id', 'name', 'first_name', 'last_name',
-    ...(ids.has('handicap') ? ['handicap'] : []), ...fields.flatMap(field => field.column ? [field.column] : [])]
+    ...(ids.has('handicap') ? ['handicap'] : []),
+    ...(leagueId && !ids.has('slot') ? ['time_slot'] : []),
+    ...fields.flatMap(field => field.column ? [field.column] : [])]
 
-  const [players, leagueResult] = await Promise.all([
-    complete(() => addSignal(client.from('players').select(readCols.join(','))
-      .eq('location_id', locationId).order('id'))),
-    wantsTeams || wantsSkins
-      ? addSignal(client.from('league_config').select('id,name')
-        .eq('location_id', locationId).eq('is_working', true)).maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-  ])
-  if (leagueResult.error) throw new Error('Working league details could not be loaded. Please try again.')
-  const league = leagueResult.data
+  let league = null
+  if (leagueId || wantsTeams || wantsSkins) {
+    let query = client.from('league_config').select('id,name').eq('location_id', locationId)
+    query = leagueId ? query.eq('id', leagueId) : query.eq('is_working', true)
+    const { data, error } = await addSignal(query).maybeSingle()
+    if (error || (leagueId && (!data || data.id !== leagueId))) {
+      throw new Error('The selected Green Bay league session could not be loaded.')
+    }
+    league = data
+  }
+
   const [teams, skins] = await Promise.all([
-    league && wantsTeams
+    league && (leagueId || wantsTeams)
       ? complete(() => addSignal(client.from('teams').select('id,name,player1_id,player2_id')
         .eq('location_id', locationId).eq('league_id', league.id).order('created_at').order('id')))
       : [],
@@ -85,17 +123,37 @@ export async function loadPlayerExport(client, { location, actorId, columns, sig
         .eq('location_id', locationId).eq('league_id', league.id).order('player_id')))
       : [],
   ])
+  // Match Admin > Players: the selected league's current team slots
+  // define its roster. Never infer membership from a player's saved day.
   const teamByPlayer = new Map()
   teams.forEach((team, index) => {
     for (const player of [team.player1_id, team.player2_id]) {
       if (player && !teamByPlayer.has(player)) teamByPlayer.set(player, { team: textOrNull(team.name), teamNumber: index + 1 })
     }
   })
+  const rosterIds = leagueId ? [...teamByPlayer.keys()] : null
+  const players = []
+  function playersQuery() {
+    return client.from('players').select(readCols.join(',')).eq('location_id', locationId).order('id')
+  }
+  if (rosterIds) {
+    // Chunk IN filters so even a large season fits the REST URL limit.
+    for (let index = 0; index < rosterIds.length; index += 75) {
+      const batch = rosterIds.slice(index, index + 75)
+      players.push(...await complete(() => addSignal(playersQuery().in('id', batch))))
+    }
+    const loadedIds = new Set(players.map(player => player.id))
+    if (players.length !== rosterIds.length || rosterIds.some(id => !loadedIds.has(id))) {
+      throw new Error('Some players on this league roster could not be loaded. Please try again.')
+    }
+  } else {
+    players.push(...await complete(() => addSignal(playersQuery())))
+  }
   const enrolled = new Set(skins.filter(row => row.enrolled).map(row => row.player_id))
 
   return {
     leagueName: league?.name ?? null,
-    showsLeagueFields: wantsTeams || wantsSkins,
+    showsLeagueFields: Boolean(leagueId || wantsTeams || wantsSkins),
     rows: players.map(player => {
       const firstName = textOrNull(player.first_name)
       const lastName = textOrNull(player.last_name)
@@ -108,6 +166,7 @@ export async function loadPlayerExport(client, { location, actorId, columns, sig
       if (ids.has('teamNumber')) row.teamNumber = teamByPlayer.get(player.id)?.teamNumber ?? null
       if (ids.has('team')) row.team = teamByPlayer.get(player.id)?.team ?? null
       if (ids.has('slot')) row.slot = textOrNull(player.time_slot)
+      if (leagueId) row.day = savedSlotDay(player.time_slot)
       if (ids.has('skins')) row.skins = league ? enrolled.has(player.id) : null
       if (ids.has('email')) row.email = textOrNull(player.email)
       if (ids.has('phone')) row.phone = textOrNull(player.phone)

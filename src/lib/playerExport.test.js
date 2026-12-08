@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_PLAYER_COLUMNS, hasPlayerExport, loadPlayerExport, playerExportColumns,
+  ALL_LEAGUE_DAYS, DEFAULT_PLAYER_COLUMNS, NO_LEAGUE_DAY, filterPlayerExportDay,
+  hasPlayerExport, loadPlayerExport, loadPlayerExportSessions, playerExportColumns, playerExportDays, savedSlotDay,
   playerExportCsv, viewPlayerExport,
 } from './playerExport'
 import { readCSV } from './rosterImport'
@@ -8,9 +9,9 @@ import { readCSV } from './rosterImport'
 const location = { id: 'green-bay-id', slug: 'gbig' }
 const staff = { location, actorId: 'staff-a', columns: DEFAULT_PLAYER_COLUMNS }
 
-function makeClient({ role = 'admin', players = [], league = null, teams = [], skins = [], failAt = -1, authError = null } = {}) {
+function makeClient({ role = 'admin', players = [], league = null, sessions = [], teams = [], skins = [], failAt = -1, authError = null } = {}) {
   const calls = []
-  const tables = { players, teams, league_skins_enrollments: skins }
+  const tables = { players, teams, league_config: sessions, league_skins_enrollments: skins }
   const result = {
     calls,
     from(table) {
@@ -20,6 +21,7 @@ function makeClient({ role = 'admin', players = [], league = null, teams = [], s
         select(columns) { call.columns = columns; return this },
         eq(key, value) { call.filters.push([key, value]); return this },
         order(key) { call.orders.push(key); return this },
+        in(key, values) { call.ids = [key, values]; return this },
         abortSignal(signal) { call.signal = signal; return this },
         maybeSingle() { return table === 'league_config'
           ? { data: league, error: null } : { data: role && { role }, error: authError } },
@@ -27,7 +29,8 @@ function makeClient({ role = 'admin', players = [], league = null, teams = [], s
           call.range = [start, end]
           return table === 'players' && start === failAt
             ? { data: null, error: new Error('failed page') }
-            : { data: tables[table].slice(start, Math.min(end + 1, start + 100)), error: null }
+            : { data: (call.ids ? tables[table].filter(row => call.ids[1].includes(row[call.ids[0]])) : tables[table])
+              .slice(start, Math.min(end + 1, start + 100)), error: null }
         },
       }
     },
@@ -142,5 +145,70 @@ describe('GBIG player export', () => {
       ['No Handicap', '', '', ''],
     ])
     expect(playerExportCsv(rows, ids)).not.toMatch(/never-export|example\.invalid|hidden/)
+  })
+})
+describe('whole league session export', () => {
+  it('only lists Green Bay sessions after the staff check', async () => {
+    const session = { id: 'winter', name: 'Winter League', start_date: '2026-11-09', is_working: true }
+    const client = makeClient({ sessions: [session] })
+    await expect(loadPlayerExportSessions(client, staff)).resolves.toEqual([session])
+    const lookup = client.calls.find(call => call.table === 'league_config')
+    expect(lookup.filters).toEqual([['location_id', location.id]])
+    expect(lookup.orders).toEqual(['start_date', 'id'])
+    expect(lookup.columns).toBe('id,name,start_date,is_working')
+    const blocked = makeClient({ role: null, sessions: [session] })
+    await expect(loadPlayerExportSessions(blocked, staff)).rejects.toThrow('staff only')
+    expect(blocked.calls).toHaveLength(1)
+  })
+
+  it('loads every rostered player across all weekdays, including unscheduled, but no other session', async () => {
+    const players = [
+      { id: 'a', name: 'Mon Adams', handicap: 7, time_slot: 'Monday 5 p.m.' },
+      { id: 'b', name: 'Bea Tuesday', handicap: 3, time_slot: 'Tues 6 p.m.' },
+      { id: 'c', name: 'Caz Wednesday', handicap: 0, time_slot: 'Wed-8PM' },
+      { id: 'd', name: 'Dee Thursday', handicap: 8, time_slot: 'THURSDAY 10 a.m.' },
+      { id: 'e', name: 'Ez NoDay', handicap: null, time_slot: null },
+      { id: 'f', name: 'Fern OtherLeague', handicap: 10, time_slot: 'Tuesday 6 p.m.' },
+      { id: 'g', name: 'Greer NoTeam', handicap: 12, time_slot: 'Friday' },
+    ]
+    const client = makeClient({ players, league: { id: 'winter', name: 'Winter League' }, teams: [
+      { id: 'team1', name: 'Eagles', player1_id: 'a', player2_id: 'b' },
+      { id: 'team2', name: 'Birdies', player1_id: 'c', player2_id: 'd' },
+      { id: 'team3', name: 'Pars', player1_id: 'e', player2_id: 'a' },
+    ] })
+    const report = await loadPlayerExport(client, { ...staff, leagueId: 'winter' })
+    expect(report.rows.map(row => row.id)).toEqual(['a', 'b', 'c', 'd', 'e'])
+    expect(playerExportDays(report.rows)).toEqual(['Monday', 'Tuesday', 'Wednesday', 'Thursday', NO_LEAGUE_DAY])
+    expect(filterPlayerExportDay(report.rows, ALL_LEAGUE_DAYS)).toHaveLength(5)
+    expect(filterPlayerExportDay(report.rows, 'Tuesday').map(row => row.id)).toEqual(['b'])
+    expect(filterPlayerExportDay(report.rows, NO_LEAGUE_DAY).map(row => row.id)).toEqual(['e'])
+    expect(client.calls.find(call => call.table === 'teams').filters).toEqual([['location_id', location.id], ['league_id', 'winter']])
+    expect(client.calls.find(call => call.table === 'players').ids).toEqual(['id', ['a', 'b', 'c', 'd', 'e']])
+    const csv = readCSV(playerExportCsv(report.rows, DEFAULT_PLAYER_COLUMNS))
+    expect(csv[0]).toEqual(['Name', 'Current handicap'])
+    expect(csv.slice(1).map(row => row[0])).toEqual(players.slice(0, 5).map(row => row.name))
+  })
+
+  it('chunks the session player filter and rejects an inconsistent or foreign roster', async () => {
+    const players = Array.from({length: 180}, (_, index) => ({ id: 'p' + index, name: 'Player ' + index }))
+    const teams = Array.from({length: 90}, (_, index) => ({
+      id: 't' + index, player1_id: 'p' + (index * 2), player2_id: 'p' + (index * 2 + 1),
+    }))
+    const overview = { players, teams, league: { id: 'winter', name: 'Winter' } }
+    const client = makeClient(overview)
+    expect((await loadPlayerExport(client, { ...staff, leagueId: 'winter' })).rows).toHaveLength(180)
+    expect(client.calls.filter(call => call.table === 'players' && call.range[0] === 0).map(call => call.ids[1].length)).toEqual([75, 75, 30])
+    await expect(loadPlayerExport(makeClient({ ...overview, players: players.slice(1) }), { ...staff, leagueId: 'winter' })).rejects.toThrow('Some players')
+    const wrong = makeClient(overview)
+    await expect(loadPlayerExport(wrong, { ...staff, leagueId: 'foreign' })).rejects.toThrow('selected Green Bay')
+    expect(wrong.calls.some(call => call.table === 'players' || call.table === 'teams')).toBe(false)
+  })
+
+  it('accepts explicit stored day abbreviations without guessing from ambiguous values', () => {
+    expect(savedSlotDay(' Mon. 5 p.m.')).toBe('Monday')
+    expect(savedSlotDay('WEDS 5pm')).toBe('Wednesday')
+    expect(savedSlotDay('Thurs-8')).toBe('Thursday')
+    expect(savedSlotDay('11 am')).toBe(NO_LEAGUE_DAY)
+    expect(savedSlotDay('constructor')).toBe(NO_LEAGUE_DAY)
   })
 })
