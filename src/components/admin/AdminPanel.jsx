@@ -165,7 +165,7 @@ export default function AdminPanel({ session, onBack }) {
     <Routes>
       <Route index             element={<AdminDashboard onWeekClosed={handleWeekClosed} />} />
       <Route path="dashboard"  element={<AdminDashboard onWeekClosed={handleWeekClosed} />} />
-      <Route path="scores"     element={<>{hasWeeklyScores(location) && <WeeklyScoresEntry />}<AdminScores activeEventId={activeEventId} onEventChange={handleEventChange} /></>} />
+      <Route path="scores"     element={<AdminScores activeEventId={activeEventId} onEventChange={handleEventChange} />} />
       <Route path="standings"  element={<AdminStandings session={session} />} />
       <Route path="players/export" element={hasPlayerExport(location)
         ? <AdminPlayerExport key={locationId + ':' + session?.user?.id} actorId={session?.user?.id} />
