@@ -23,6 +23,8 @@ import AdminStandings from './AdminStandings'
 import AdminCup       from './AdminCup'
 import AdminMoney     from './AdminMoney'
 import AdminReports   from './AdminReports'
+import AdminWeeklyScores, { WeeklyScoresEntry } from './AdminWeeklyScores'
+import { hasWeeklyScores, WEEKLY_SCORES_PATH } from '../../lib/weeklyScoreExport'
 import AdminTournaments from './AdminTournaments'
 import WeeklyEmail from './WeeklyEmail'
 import AdminScoreReminders from './AdminScoreReminders'
@@ -163,7 +165,7 @@ export default function AdminPanel({ session, onBack }) {
     <Routes>
       <Route index             element={<AdminDashboard onWeekClosed={handleWeekClosed} />} />
       <Route path="dashboard"  element={<AdminDashboard onWeekClosed={handleWeekClosed} />} />
-      <Route path="scores"     element={<AdminScores    activeEventId={activeEventId} onEventChange={handleEventChange} />} />
+      <Route path="scores"     element={<>{hasWeeklyScores(location) && <WeeklyScoresEntry />}<AdminScores activeEventId={activeEventId} onEventChange={handleEventChange} /></>} />
       <Route path="standings"  element={<AdminStandings session={session} />} />
       <Route path="players/export" element={hasPlayerExport(location)
         ? <AdminPlayerExport key={locationId + ':' + session?.user?.id} actorId={session?.user?.id} />
@@ -178,7 +180,10 @@ export default function AdminPanel({ session, onBack }) {
       <Route path="skins"      element={skinsEnabled ? <AdminSkins activeEventId={activeEventId} onEventChange={handleEventChange} /> : <Navigate to="/league/admin/dashboard" replace />} />
       <Route path="cup"        element={cupsEnabled ? <AdminCup /> : <Navigate to="/league/admin/dashboard" replace />} />
       <Route path="money"      element={moneyEnabled ? <AdminMoney /> : <Navigate to="/league/admin/dashboard" replace />} />
-      <Route path="reports"    element={<AdminReports />} />
+      <Route path="reports"    element={<>{hasWeeklyScores(location) && <WeeklyScoresEntry />}<AdminReports /></>} />
+      <Route path="reports/weekly-scores" element={hasWeeklyScores(location)
+        ? <AdminWeeklyScores key={locationId + ':' + session?.user?.id} actorId={session?.user?.id} />
+        : <Navigate to="/league/admin/reports" replace />} />
       <Route path="tournaments" element={tournamentsEnabled ? <AdminTournaments /> : <Navigate to="/league/admin/dashboard" replace />} />
       <Route path="email"      element={<div className="closeout"><WeeklyEmail key={`direct:${locationId}`} mode="direct" locationId={locationId} actorId={session?.user?.id} venueName={appName} venueSlug={location?.slug} /></div>} />
       <Route path="alerts"     element={<AdminAlerts />} />
@@ -189,7 +194,8 @@ export default function AdminPanel({ session, onBack }) {
 
   const current = SECTIONS.find(s => s.id === activeSection) || SECTIONS[0]
   const CurrentIcon = current.Icon
-  const showActiveWeek = activeSection !== 'email' && activeSection !== 'skins' && activeEventLabel
+  const showActiveWeek = activeSection !== 'email' && activeSection !== 'skins' &&
+    routerLocation.pathname.replace(/\/$/, '') !== WEEKLY_SCORES_PATH && activeEventLabel
 
   // ── DESKTOP LAYOUT ──────────────────────────────────────────────────────
   if (isDesktop) {

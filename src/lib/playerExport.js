@@ -76,7 +76,7 @@ async function complete(makeQuery) {
   return data
 }
 
-async function requireExportStaff(client, location, actorId, signal) {
+export async function requireExportStaff(client, location, actorId, signal) {
   if (!hasPlayerExport(location) || !actorId) throw new Error('This export is for this venue’s staff only.')
 
   // Recheck the venue-specific role before loading any exporter data.
@@ -212,17 +212,18 @@ export function viewPlayerExport(rows, columns, search, sort = 'name', direction
   })
 }
 
+export function encodeCsvValue(value) {
+  if (Number.isFinite(value)) return String(value)
+  if (value == null) return ''
+  const text = String(playerCell(value))
+  // Staff-entered text that looks like a formula stays text in spreadsheets.
+  const safe = /^\s*[=+\-@]/u.test(text) || /^[\t\r\n]/u.test(text) ? "'" + text : text
+  return '"' + safe.replaceAll('"', '""') + '"'
+}
+
 export function playerExportCsv(rows, ids) {
   const fields = playerExportColumns(ids)
-  function encode(value) {
-    if (Number.isFinite(value)) return String(value)
-    if (value == null) return ''
-    const text = String(playerCell(value))
-    // Staff-entered text that looks like a formula stays text in spreadsheets.
-    const safe = /^\s*[=+\-@]/u.test(text) || /^[\t\r\n]/u.test(text) ? "'" + text : text
-    return '"' + safe.replaceAll('"', '""') + '"'
-  }
   return [fields.map(field => field.label).join(','), ...rows.map(row =>
-    fields.map(field => encode(row[field.id])).join(',')
+    fields.map(field => encodeCsvValue(row[field.id])).join(',')
   )].join('\r\n') + '\r\n'
 }

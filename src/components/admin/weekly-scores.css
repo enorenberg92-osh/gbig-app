@@ -1,0 +1,22 @@
+.weekly-scores-entry { padding: 13px 16px; margin: 14px 16px 0; border: 1px solid var(--green-light); border-radius: var(--radius); background: var(--green-xlight); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; color: var(--gray-700); font-size: 13px; }
+.weekly-scores-entry a { display: inline-flex; align-items: center; gap: 7px; font-weight: 750; color: var(--green-dark); text-decoration: underline; }
+.weekly-scores { margin: 16px; padding: clamp(12px,3vw,22px); background: var(--white); border: 1px solid var(--gray-200); border-radius: var(--radius); min-width: 0; color: var(--black); }
+.weekly-scores-back { color: var(--green-dark); font-size: 13px; }
+.weekly-scores h2 { margin: 9px 0 5px; color: var(--green-dark); font-size: 22px; }
+.weekly-scores p { margin: 0 0 11px; }
+.weekly-scores-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 248px), 1fr)); gap: 12px; margin: 14px 0; max-width: 850px; }
+.weekly-scores-choices label { display: grid; gap: 4px; min-width: 0; font-size: 13px; font-weight: 700; color: var(--green-dark); }
+.weekly-scores-choices select { width: 100%; min-width: 0; border: 1px solid var(--gray-300); border-radius: var(--radius-sm); padding: 9px; background: var(--white); color: var(--black); font-size: 16px; }
+.weekly-scores-action { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 13px; font-size: 13px; }
+.weekly-scores-error { border-left: 3px solid #ab2119; padding: 8px 12px; background: #fff2f0; color: #7f201a; }
+.weekly-scores-count { font-weight: 750; color: var(--green-dark); }
+.weekly-scores-help { color: var(--gray-700); font-size: 13px; }
+.weekly-scores-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--gray-200); border-radius: var(--radius-sm); }
+.weekly-scores table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.weekly-scores th, .weekly-scores td { padding: 8px 10px; border-bottom: 1px solid var(--gray-200); white-space: nowrap; text-align: left; }
+.weekly-scores thead th { background: var(--green-xlight); color: var(--green-dark); }
+.weekly-scores tbody tr:nth-child(even) { background: var(--gray-100); }
+.weekly-scores tr > :nth-child(n+3):not(:nth-child(6)) { text-align: right; font-variant-numeric: tabular-nums; }
+.weekly-scores tr > :first-child { position: sticky; left: 0; background: var(--white); box-shadow: 1px 0 var(--gray-200); }
+.weekly-scores thead tr > :first-child { background: var(--green-xlight); }
+.weekly-scores tbody tr:nth-child(even) > :first-child { background: var(--gray-100); }
