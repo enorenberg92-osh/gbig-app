@@ -1,6 +1,6 @@
 import { fetchAllRows } from './fetchAllRows'
 import { displayHole } from './holeUtils'
-import { encodeCsvValue, requireExportStaff } from './playerExport'
+import { encodeCsvValue, playerExportVenue, requireExportStaff } from './playerExport'
 import { rosterScores } from './scoreSelection'
 
 export const WEEKLY_SCORES_PATH = '/league/admin/reports/weekly-scores'
@@ -8,7 +8,7 @@ const eventFields = 'id,name,week_number,status,is_bye,course_id,start_date,end_
 const collate = new Intl.Collator('en-US', { sensitivity: 'base', numeric: true })
 
 export function hasWeeklyScores(location) {
-  return Boolean(location?.id && location.slug === 'appleton')
+  return Boolean(playerExportVenue(location))
 }
 
 const isLeagueWeek = event => Boolean(event && !event.is_bye &&
@@ -16,7 +16,7 @@ const isLeagueWeek = event => Boolean(event && !event.is_bye &&
   ['open', 'closed'].includes(event.status))
 
 async function staff(client, { location, actorId, signal }) {
-  if (!hasWeeklyScores(location)) throw new Error('Weekly scores are available to Appleton staff only.')
+  if (!hasWeeklyScores(location)) throw new Error('Weekly scores are available to venue staff only.')
   return requireExportStaff(client, location, actorId, signal)
 }
 
@@ -42,7 +42,7 @@ export async function loadWeeklyScorecard(client, { leagueId, eventId, ...scope 
   const { data: event, error } = await protect(client.from('events').select(eventFields)
     .eq('location_id', locationId).eq('league_id', leagueId).eq('id', eventId)).maybeSingle()
   if (error || event?.id !== eventId || !isLeagueWeek(event)) {
-    throw new Error('This league week could not be loaded for Appleton.')
+    throw new Error('This league week could not be loaded for this venue.')
   }
   const [roster, scores, courseResult] = await Promise.all([
     all(() => protect(client.from('roster_at').select('event_id,player_id,player_name,team_id,team_name')
@@ -118,8 +118,10 @@ export function weeklyScoresCsv(report) {
   ].join('\r\n') + '\r\n'
 }
 
-export function weeklyScoreFilename(leagueName, event) {
+export function weeklyScoreFilename(leagueName, event, location) {
+  const venue = playerExportVenue(location)
+  if (!venue) throw new Error('Unknown weekly report venue.')
   const league = String(leagueName || 'league').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'league'
   const date = /^\d{4}-\d{2}-\d{2}$/.test(event.start_date) ? '-' + event.start_date : ''
-  return 'appleton-' + league + '-week-' + event.week_number + date + '-scores.csv'
+  return venue.filenamePrefix + '-' + league + '-week-' + event.week_number + date + '-scores.csv'
 }

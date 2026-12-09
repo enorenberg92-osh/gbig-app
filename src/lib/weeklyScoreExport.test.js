@@ -67,7 +67,7 @@ describe('weekly scoring export', () => {
     expect(csv).toContain('Week,Event,Course,Player,Team,Handicap used,Gross,Net,Result,Hole 10,Hole 11,')
     expect(csv).toContain('"Amy Field","Team One",-1,36,37,"Played",4,4,4,4,4,4,4,4,4')
     expect(csv).toContain('"Drew Lane","Team One",,,,"No verified score",')
-    expect(weeklyScoreFilename('Fall League', event)).toBe('appleton-fall-league-week-7-2026-11-16-scores.csv')
+    expect(weeklyScoreFilename('Fall League', event, appleton)).toBe('appleton-fall-league-week-7-2026-11-16-scores.csv')
   })
 
   it('takes the effective verified score, preserves scratch and escapes spreadsheet formulas', () => {
@@ -119,11 +119,22 @@ describe('weekly scoring export', () => {
       call.equals.league_id === scope.leagueId && call.equals.location_id === appleton.id)).toBe(true)
   })
 
-  it('denies non-Appleton, members, and out-of-scope events before roster access', async () => {
+  it('allows Green Bay staff with Green Bay filters and filename', async () => {
     const greenBay = { slug: 'gbig', id: 'gbig-1' }
-    expect(hasWeeklyScores(greenBay)).toBe(false)
+    expect(hasWeeklyScores(greenBay)).toBe(true)
     const venue = fakeClient()
-    await expect(loadWeeklyScorecard(venue, { ...scope, location: greenBay })).rejects.toThrow('Appleton staff')
+    const result = await loadWeeklyScorecard(venue, { ...scope, location: greenBay, actorId: 'gb-staff' })
+    expect(result.rows).toHaveLength(4)
+    expect(venue.calls.every(call => call.equals.location_id === greenBay.id)).toBe(true)
+    expect(venue.calls[0].equals.user_id).toBe('gb-staff')
+    expect(weeklyScoreFilename('Fall League', event, greenBay)).toBe('gbig-fall-league-week-7-2026-11-16-scores.csv')
+  })
+
+  it('denies other venues, members, and out-of-scope events before roster access', async () => {
+    const other = { slug: 'other', id: 'other-1' }
+    expect(hasWeeklyScores(other)).toBe(false)
+    const venue = fakeClient()
+    await expect(loadWeeklyScorecard(venue, { ...scope, location: other })).rejects.toThrow('venue staff')
     expect(venue.calls).toHaveLength(0)
     const member = fakeClient({ membership: null })
     await expect(loadWeeklyScorecard(member, scope)).rejects.toThrow('staff only')

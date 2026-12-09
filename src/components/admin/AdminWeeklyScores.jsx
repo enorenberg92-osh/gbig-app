@@ -114,7 +114,7 @@ export default function AdminWeeklyScores({ actorId }) {
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = weeklyScoreFilename(league.name, current.event)
+      link.download = weeklyScoreFilename(league.name, current.event, location)
       document.body.append(link)
       link.click()
       link.remove()
